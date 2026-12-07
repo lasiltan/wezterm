@@ -44,6 +44,8 @@ pub struct Snapshot {
     pub scrollback_top: i64,
     pub physical_top: i64,
     pub alt_screen: bool,
+    /// Default background, for the area after a line's last cell.
+    pub bg: u32,
 }
 
 fn to_u32(c: wezterm_term::color::SrgbaTuple) -> u32 {
@@ -105,6 +107,13 @@ pub fn snapshot(pane: &dyn Pane, top: Option<i64>, rows: usize) -> Snapshot {
 
     let (first, lines) = pane.get_lines(start as isize..end as isize);
     let cur = pane.get_cursor_position();
+    let palette = pane.palette();
+    // Same swap as build_rows does for a default-attribute cell.
+    let bg = if dims.reverse_video {
+        palette.foreground
+    } else {
+        palette.background
+    };
     let shape = match cur.shape {
         CursorShape::BlinkingBar | CursorShape::SteadyBar => "bar",
         CursorShape::BlinkingUnderline | CursorShape::SteadyUnderline => "underline",
@@ -112,7 +121,7 @@ pub fn snapshot(pane: &dyn Pane, top: Option<i64>, rows: usize) -> Snapshot {
     };
     Snapshot {
         top: first as i64,
-        rows: build_rows(&lines, &pane.palette(), dims.reverse_video),
+        rows: build_rows(&lines, &palette, dims.reverse_video),
         cursor: Cursor {
             x: cur.x,
             y: cur.y as i64,
@@ -124,6 +133,7 @@ pub fn snapshot(pane: &dyn Pane, top: Option<i64>, rows: usize) -> Snapshot {
         scrollback_top: lo,
         physical_top: dims.physical_top as i64,
         alt_screen: pane.is_alt_screen_active(),
+        bg: to_u32(bg),
     }
 }
 
@@ -325,5 +335,14 @@ mod test {
         let s = snapshot(&pane, Some(-50), 10);
         assert_eq!(s.top, 0);
         assert_eq!(s.rows.len(), 10);
+    }
+
+    #[test]
+    fn snapshot_bg_is_palette_background() {
+        let pane = FakePane {
+            lines: Mutex::new(vec![line("x", &CellAttributes::default()); 24]),
+        };
+        let s = snapshot(&pane, None, 10);
+        assert_eq!(s.bg, u(ColorPalette::default().background));
     }
 }

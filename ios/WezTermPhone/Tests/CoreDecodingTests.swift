@@ -28,7 +28,7 @@ final class CoreDecodingTests: XCTestCase {
         let snap = try decode(Snapshot.self, """
             {"top":10,"rows":[{"runs":[{"t":"hi","fg":4278190335,"bg":255,"f":1}]}],
              "cursor":{"x":2,"y":10,"shape":"bar","visible":true},
-             "cols":80,"viewport_rows":24,"scrollback_top":0,"physical_top":10,"alt_screen":false}
+             "cols":80,"viewport_rows":24,"scrollback_top":0,"physical_top":10,"alt_screen":false,"bg":505294591}
             """)
         XCTAssertEqual(snap.rows.count, 1)
         XCTAssertEqual(snap.rows[0].runs[0].t, "hi")
@@ -36,6 +36,7 @@ final class CoreDecodingTests: XCTestCase {
         XCTAssertEqual(snap.cursor.shape, .bar)
         XCTAssertEqual(snap.viewport_rows, 24)
         XCTAssertFalse(snap.alt_screen)
+        XCTAssertEqual(snap.bg, 0x1e1e2eff)
     }
 
     func testHomeGroupsPanesByWorkspaceInServerOrder() {

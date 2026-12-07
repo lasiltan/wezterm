@@ -41,8 +41,7 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(for: UInt64.self) { id in
-                // shortcut: placeholder until PaneView (Task 7).
-                Text(core.panes.first { $0.id == id }?.title ?? "Pane \(id)")
+                PaneView(pane: id)
             }
         }
         // Connect only once the Settings sheet is gone: a prompt sheet cannot

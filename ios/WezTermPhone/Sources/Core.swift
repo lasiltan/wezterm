@@ -60,6 +60,8 @@ struct Snapshot: Decodable, Sendable {
     let scrollback_top: Int64
     let physical_top: Int64
     let alt_screen: Bool
+    /// Default background, RGBA.
+    let bg: UInt32
 }
 
 enum CoreEvent: Decodable, Equatable, Sendable {
