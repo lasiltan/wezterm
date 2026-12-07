@@ -4,7 +4,7 @@ use crossbeam::channel::{unbounded, Receiver, Sender};
 use finl_unicode::grapheme_clusters::Graphemes;
 use promise::spawn::block_on;
 use promise::Promise;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use termwiz::cell::{unicode_column_width, CellAttributes};
 use termwiz::lineedit::*;
@@ -235,6 +235,67 @@ impl HeadlessImpl {
     }
 }
 
+/// iOS has no WezTerm GUI to host a termwiz tab, so the app supplies this
+/// to receive SSH host-key/password prompts and show or answer them itself.
+pub trait ConnectionUIHandler: Send + Sync + 'static {
+    fn output(&self, text: String);
+    fn input(&self, prompt: String, echo: bool) -> anyhow::Result<String>;
+}
+
+struct HandlerImpl {
+    rx: Receiver<UIRequest>,
+    handler: Arc<dyn ConnectionUIHandler>,
+}
+
+impl HandlerImpl {
+    fn run(&mut self) -> anyhow::Result<()> {
+        loop {
+            match self.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(UIRequest::Close) => break,
+                Ok(UIRequest::Output(changes)) => {
+                    let text: String = changes
+                        .iter()
+                        .filter_map(|c| match c {
+                            Change::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    self.handler.output(text);
+                }
+                Ok(UIRequest::Input {
+                    prompt,
+                    echo,
+                    mut respond,
+                }) => {
+                    respond.result(self.handler.input(prompt, echo));
+                }
+                Ok(UIRequest::Sleep {
+                    mut respond,
+                    duration,
+                    ..
+                }) => {
+                    std::thread::sleep(duration);
+                    respond.result(Ok(()));
+                }
+                Err(err) if err.is_timeout() => {}
+                Err(err) => bail!("recv_timeout: {}", err),
+            }
+        }
+        Ok(())
+    }
+}
+
+type ConnectionUIFactory = Arc<dyn Fn(ConnectionUIParams) -> ConnectionUI + Send + Sync>;
+
+static CONNECTION_UI_FACTORY: Mutex<Option<ConnectionUIFactory>> = Mutex::new(None);
+
+/// Lets the iOS core replace the termwiz-tab UI used by `with_params`, so
+/// existing callers (attach, reattach, reconnect) reach the app's handler
+/// without modification.
+pub fn set_connection_ui_factory(f: ConnectionUIFactory) {
+    *CONNECTION_UI_FACTORY.lock().unwrap() = Some(f);
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct ConnectionUIParams {
     pub size: TerminalSize,
@@ -253,6 +314,11 @@ impl ConnectionUI {
     }
 
     pub fn with_params(params: ConnectionUIParams) -> Self {
+        // Clone out so the lock is not held while the factory runs.
+        let factory = CONNECTION_UI_FACTORY.lock().unwrap().clone();
+        if let Some(factory) = factory {
+            return factory(params);
+        }
         let (tx, rx) = unbounded();
         promise::spawn::spawn_into_main_thread(termwiztermtab::run(
             params.size,
@@ -292,6 +358,13 @@ impl ConnectionUI {
             let mut ui = HeadlessImpl { rx };
             ui.run()
         });
+        Self { tx }
+    }
+
+    /// Routes prompts to an app-supplied handler instead of a GUI tab (iOS).
+    pub fn new_with_handler(handler: Arc<dyn ConnectionUIHandler>) -> Self {
+        let (tx, rx) = unbounded();
+        std::thread::spawn(move || HandlerImpl { rx, handler }.run());
         Self { tx }
     }
 
@@ -451,4 +524,62 @@ pub fn show_configuration_error_message(err: &str) {
     let mut wrapped = textwrap::fill(&err, 78);
     wrapped.push_str("\n");
     ui.output_str(&wrapped);
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    struct TestHandler {
+        outputs: Mutex<Vec<String>>,
+        fail: bool,
+    }
+
+    impl TestHandler {
+        fn new(fail: bool) -> Arc<Self> {
+            Arc::new(Self {
+                outputs: Mutex::new(vec![]),
+                fail,
+            })
+        }
+        fn outputs(&self) -> Vec<String> {
+            self.outputs.lock().unwrap().clone()
+        }
+    }
+
+    impl ConnectionUIHandler for TestHandler {
+        fn output(&self, text: String) {
+            self.outputs.lock().unwrap().push(text);
+        }
+        fn input(&self, prompt: String, echo: bool) -> anyhow::Result<String> {
+            if self.fail {
+                return Err(anyhow!("cancelled"));
+            }
+            assert!(echo, "unexpected echo=false for prompt {:?}", prompt);
+            Ok("yes".to_string())
+        }
+    }
+
+    #[test]
+    fn handler_receives_output_and_answers_input() {
+        let handler = TestHandler::new(false);
+        let ui = ConnectionUI::new_with_handler(handler.clone());
+        ui.output_str("host key SHA256:abc\n");
+        assert_eq!(ui.input("Enter [y/n]> ").unwrap(), "yes");
+        assert!(handler.outputs().join("").contains("host key SHA256:abc"));
+    }
+
+    #[test]
+    fn handler_error_is_returned_from_password() {
+        let ui = ConnectionUI::new_with_handler(TestHandler::new(true));
+        assert!(ui.password("Password: ").is_err());
+    }
+
+    #[test]
+    fn factory_overrides_with_params() {
+        let h = TestHandler::new(false);
+        set_connection_ui_factory(Arc::new(move |_| ConnectionUI::new_with_handler(h.clone())));
+        let ui = ConnectionUI::with_params(Default::default());
+        assert_eq!(ui.input("q").unwrap(), "yes");
+    }
 }
