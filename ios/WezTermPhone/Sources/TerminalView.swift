@@ -17,6 +17,7 @@ final class TerminalView: UIView, UIKeyInput {
     private var dirty = true
     private var displayLink: CADisplayLink?
     private var outputSub: AnyCancellable?
+    private var stateSub: AnyCancellable?
     private var panRemainder: CGFloat = 0
     private let editMenu = UIEditMenuInteraction(delegate: nil)
     private lazy var keyBar = KeyBar { [weak self] in self?.press($0) }
@@ -38,6 +39,10 @@ final class TerminalView: UIView, UIKeyInput {
         contentMode = .redraw
         outputSub = core.paneOutput.filter { $0 == pane }.sink { [weak self] _ in
             // Core sends on the main queue.
+            MainActor.assumeIsolated { self?.markDirty() }
+        }
+        // Redraw once after a reconnect; the frame was kept while disconnected.
+        stateSub = core.$state.filter { $0 == .connected }.sink { [weak self] _ in
             MainActor.assumeIsolated { self?.markDirty() }
         }
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(pan)))
@@ -82,10 +87,12 @@ final class TerminalView: UIView, UIKeyInput {
     /// At most one snapshot and redraw per frame.
     @objc private func tick(_ link: CADisplayLink) {
         link.isPaused = true
-        guard dirty, grid.rows > 0 else { return }
+        // Keep the last frame while disconnected; the state sink marks dirty on reconnect.
+        guard dirty, grid.rows > 0, core.state == .connected else { return }
         dirty = false
         guard let s = core.snapshot(pane: pane, top: top, rows: UInt32(grid.rows)) else {
-            core.openPane = nil
+            // Pop only if the refreshed pane list no longer has the remote pane.
+            if shouldLeavePane(state: core.state, panes: core.panes, id: pane) { core.openPane = nil }
             return
         }
         snap = s

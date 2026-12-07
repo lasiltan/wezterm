@@ -183,13 +183,15 @@ fn emit_notification(n: MuxNotification) {
             }
         }
         MuxNotification::PaneRemoved(_) => {
-            emit(json!({"kind": "panes_changed"}));
             let detached = (*DOMAIN.lock())
                 .and_then(|id| Mux::get().get_domain(id))
                 .map_or(false, |d| d.state() == DomainState::Detached);
             if detached && CONNECTED.swap(false, Ordering::SeqCst) {
                 emit(json!({"kind": "disconnected", "reason": "connection lost"}));
             }
+            // After `disconnected`: the client must know the link is down before
+            // it reads the (now empty) pane list, or it would leave the pane.
+            emit(json!({"kind": "panes_changed"}));
         }
         MuxNotification::PaneAdded(_)
         | MuxNotification::WindowCreated(_)

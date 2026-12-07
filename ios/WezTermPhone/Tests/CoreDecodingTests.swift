@@ -48,4 +48,62 @@ final class CoreDecodingTests: XCTestCase {
         XCTAssertEqual(groups[0].panes.map(\.id), [1, 3])
         XCTAssertEqual(groups[1].panes.map(\.id), [2])
     }
+
+    @MainActor
+    func testDisconnectedEventSetsConnectingAndKeepsOpenPane() async {
+        let core = Core(settings: Settings())
+        var pings = 0
+        let pinged = expectation(description: "ping")
+        core.pingServer = { pings += 1; pinged.fulfill(); return -1 }
+        core.openPane = 7
+        core.handle(.disconnected("x"))
+        core.handle(.disconnected("y"))
+        await fulfillment(of: [pinged], timeout: 2)
+        await Task.yield()
+        XCTAssertEqual(core.state, .connecting)
+        XCTAssertEqual(core.openPane, 7)
+        XCTAssertEqual(pings, 1)
+    }
+
+    @MainActor
+    func testPingDoesNotOverwriteFailed() async {
+        let core = Core(settings: Settings())
+        let pinged = expectation(description: "ping")
+        core.pingServer = { pinged.fulfill(); return -1 }
+        core.handle(.disconnected("x"))
+        core.handle(.error("bad key"))
+        await fulfillment(of: [pinged], timeout: 2)
+        await Task.yield()
+        XCTAssertEqual(core.state, .failed("bad key"))
+    }
+
+    @MainActor
+    func testPanesChangedAfterDisconnectKeepsOpenPane() {
+        let core = Core(settings: Settings())
+        core.pingServer = { 0 }
+        core.openPane = 7
+        core.handle(.disconnected("lost"))
+        core.handle(.panesChanged)
+        XCTAssertNotEqual(core.state, .connected)
+        XCTAssertEqual(core.openPane, 7)
+        // An empty list while not connected must not pop; while connected it must.
+        XCTAssertFalse(shouldLeavePane(state: .connecting, panes: [], id: 7))
+        XCTAssertFalse(shouldLeavePane(state: .failed("x"), panes: [], id: 7))
+        XCTAssertTrue(shouldLeavePane(state: .connected, panes: [], id: 7))
+    }
+
+    @MainActor
+    func testConnectedDuringPingIsNotOverwritten() async {
+        let core = Core(settings: Settings())
+        core.handle(.connected)
+        let release = expectation(description: "ping started")
+        var cont: CheckedContinuation<Int32, Never>?
+        core.pingServer = { await withCheckedContinuation { c in cont = c; release.fulfill() } }
+        core.checkConnection()
+        await fulfillment(of: [release], timeout: 2)
+        core.handle(.connected)  // reconnect finished before the ping result arrived
+        cont?.resume(returning: -1)
+        await Task.yield(); await Task.yield()
+        XCTAssertEqual(core.state, .connected)
+    }
 }

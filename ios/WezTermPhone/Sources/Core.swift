@@ -13,6 +13,11 @@ struct PaneInfo: Decodable, Identifiable, Sendable {
     var id: UInt64 { pane }
 }
 
+/// True when the open pane is really gone: only a live link has a trustworthy pane list.
+func shouldLeavePane(state: ConnectionState, panes: [PaneInfo], id: UInt64) -> Bool {
+    state == .connected && !panes.contains { $0.id == id }
+}
+
 /// Workspaces in the order the server lists them, each with its panes.
 func groupByWorkspace(_ panes: [PaneInfo]) -> [(workspace: String, panes: [PaneInfo])] {
     var groups: [(workspace: String, panes: [PaneInfo])] = []
@@ -138,8 +143,17 @@ final class Core: ObservableObject {
         if let text { wt_answer_prompt(id, text) } else { wt_cancel_prompt(id) }
     }
 
+    /// Pings the Mac off the main thread (it blocks up to 3 s); nonzero means no answer.
+    /// Tests replace it.
+    var pingServer: @MainActor () async -> Int32 = {
+        await Task.detached { wt_check_connection() }.value
+    }
+
     let settings: Settings
     private var started = false
+    private var checking = false
+    /// Counts connection events, so a ping result that is older than one is dropped.
+    private var connEpoch = 0
 
     private static let support = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -181,27 +195,42 @@ final class Core: ObservableObject {
     }
 
     /// Pings the Mac; if it does not answer, the core reconnects in the background.
-    func checkConnection() async {
-        let rc = await Task.detached { wt_check_connection() }.value
-        if rc != 0 { state = .connecting }
+    /// At most one ping runs at a time.
+    func checkConnection() {
+        guard !checking else { return }
+        checking = true
+        let epoch = connEpoch
+        Task {
+            let rc = await pingServer()
+            checking = false
+            // A connection event during the ping (error, connected) is newer than this result.
+            if rc != 0 && epoch == connEpoch && state == .connected { state = .connecting }
+        }
     }
 
     /// Call when the app becomes active.
     func resume() async {
         switch state {
-        case .connected: await checkConnection()
-        case .connecting: break
+        case .connected: checkConnection()
+        // A ping may have missed a drop that came while it ran; no-op during a real attach.
+        case .connecting: checkConnection()
         case .idle, .failed: connect()
         }
     }
 
     func handle(_ event: CoreEvent) {
         switch event {
+        case .connected, .disconnected, .error: connEpoch += 1
+        default: break
+        }
+        switch event {
         case .connected:
             state = .connected
             refreshPanes()
         case .disconnected(let reason):
-            state = .failed(reason)
+            // The core reconnects only after a failed ping; start it here.
+            state = .connecting
+            checkConnection()
         case .error(let message):
             state = .failed(message)
         case let .prompt(id, text, echo):
