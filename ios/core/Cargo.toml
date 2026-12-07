@@ -8,15 +8,23 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+anyhow.workspace = true
+config.workspace = true
+# Not in [workspace.dependencies]; 0.2 matches the copy libssh-rs already pulls in
+# (with its vendored feature), so no second libssh is built.
+libssh-rs-sys = "0.2"
 mux.workspace = true
+parking_lot.workspace = true
+promise.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 wezterm-cell.workspace = true
+wezterm-client.workspace = true
 wezterm-surface.workspace = true
 wezterm-term.workspace = true
 
 [dev-dependencies]
-anyhow.workspace = true
-parking_lot.workspace = true
 rangeset.workspace = true
+tempfile.workspace = true
 termwiz.workspace = true
 url.workspace = true

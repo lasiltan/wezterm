@@ -7211,13 +7211,19 @@ name = "wezterm-ios-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "config",
+ "libssh-rs-sys",
  "mux",
  "parking_lot",
+ "promise",
  "rangeset",
  "serde",
+ "serde_json",
+ "tempfile",
  "termwiz",
  "url",
  "wezterm-cell",
+ "wezterm-client",
  "wezterm-surface",
  "wezterm-term",
 ]
