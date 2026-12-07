@@ -7207,6 +7207,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wezterm-ios-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mux",
+ "parking_lot",
+ "rangeset",
+ "serde",
+ "termwiz",
+ "url",
+ "wezterm-cell",
+ "wezterm-surface",
+ "wezterm-term",
+]
+
+[[package]]
 name = "wezterm-mux-server"
 version = "0.1.0"
 dependencies = [

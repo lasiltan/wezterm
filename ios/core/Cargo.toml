@@ -1,0 +1,22 @@
+[package]
+name = "wezterm-ios-core"
+version = "0.1.0"
+edition = "2018"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mux.workspace = true
+serde.workspace = true
+wezterm-cell.workspace = true
+wezterm-surface.workspace = true
+wezterm-term.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+parking_lot.workspace = true
+rangeset.workspace = true
+termwiz.workspace = true
+url.workspace = true

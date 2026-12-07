@@ -2,6 +2,7 @@
 members = [
   "bidi",
   "bidi/generate",
+  "ios/core",
   "strip-ansi-escapes",
   "sync-color-schemes",
   "deps/cairo",
