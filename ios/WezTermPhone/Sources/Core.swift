@@ -1,0 +1,266 @@
+import Combine
+import Foundation
+import SwiftUI
+import WeztermCore
+
+struct PaneInfo: Decodable, Identifiable, Sendable {
+    let pane: UInt64
+    let workspace: String
+    let tab: Int
+    let title: String
+    /// URL path, still percent-encoded.
+    let cwd: String?
+    var id: UInt64 { pane }
+}
+
+/// Workspaces in the order the server lists them, each with its panes.
+func groupByWorkspace(_ panes: [PaneInfo]) -> [(workspace: String, panes: [PaneInfo])] {
+    var groups: [(workspace: String, panes: [PaneInfo])] = []
+    for pane in panes {
+        if let i = groups.firstIndex(where: { $0.workspace == pane.workspace }) {
+            groups[i].panes.append(pane)
+        } else {
+            groups.append((pane.workspace, [pane]))
+        }
+    }
+    return groups
+}
+
+// Snapshot JSON from ios/core/src/snapshot.rs; field names match it.
+struct Run: Decodable, Sendable {
+    let t: String
+    /// RGBA.
+    let fg: UInt32
+    let bg: UInt32
+    /// Flags: bold 1, italic 2, underline 4, strike 8, wide 16, dim 32.
+    let f: UInt8
+}
+
+struct Row: Decodable, Sendable {
+    let runs: [Run]
+}
+
+enum CursorShape: String, Decodable, Sendable {
+    case block, bar, underline
+}
+
+struct Cursor: Decodable, Sendable {
+    let x: Int
+    let y: Int64
+    let shape: CursorShape
+    let visible: Bool
+}
+
+struct Snapshot: Decodable, Sendable {
+    let top: Int64
+    let rows: [Row]
+    let cursor: Cursor
+    let cols: Int
+    let viewport_rows: Int
+    let scrollback_top: Int64
+    let physical_top: Int64
+    let alt_screen: Bool
+}
+
+enum CoreEvent: Decodable, Equatable, Sendable {
+    case connected
+    case disconnected(String)
+    case error(String)
+    case prompt(id: UInt64, text: String, echo: Bool)
+    case panesChanged
+    case paneOutput(UInt64)
+
+    private enum Key: String, CodingKey {
+        case kind, reason, message, id, text, echo, pane
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "connected": self = .connected
+        case "disconnected": self = .disconnected(try c.decode(String.self, forKey: .reason))
+        case "error": self = .error(try c.decode(String.self, forKey: .message))
+        case "prompt":
+            self = .prompt(
+                id: try c.decode(UInt64.self, forKey: .id),
+                text: try c.decode(String.self, forKey: .text),
+                echo: try c.decode(Bool.self, forKey: .echo))
+        case "panes_changed": self = .panesChanged
+        case "pane_output": self = .paneOutput(try c.decode(UInt64.self, forKey: .pane))
+        case let kind:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: c, debugDescription: "unknown event \(kind)")
+        }
+    }
+}
+
+enum ConnectionState: Equatable {
+    case idle, connecting, connected
+    case failed(String)
+}
+
+struct Prompt: Identifiable, Equatable {
+    let id: UInt64
+    let text: String
+    let echo: Bool
+}
+
+/// Called by Rust on its executor or SSH prompt thread, maybe at the same time.
+private func coreEventCallback(_ json: UnsafePointer<CChar>?, _ ctx: UnsafeMutableRawPointer?) {
+    guard let json, let ctx,
+        let event = try? JSONDecoder().decode(
+            CoreEvent.self, from: Data(bytes: json, count: strlen(json)))
+    else { return }
+    let core = Unmanaged<Core>.fromOpaque(ctx).takeUnretainedValue()
+    // DispatchQueue.main keeps the events in order.
+    DispatchQueue.main.async { core.handle(event) }
+}
+
+/// Takes a string from the C API and frees it.
+private func take(_ s: UnsafeMutablePointer<CChar>?) -> String? {
+    guard let s else { return nil }
+    defer { wt_free_string(s) }
+    return String(cString: s)
+}
+
+@MainActor
+final class Core: ObservableObject {
+    @Published private(set) var state = ConnectionState.idle
+    @Published private(set) var panes: [PaneInfo] = []
+    @Published var prompt: Prompt?
+    @Published var openPane: UInt64?
+    @Published private(set) var publicKey: String?
+    let paneOutput = PassthroughSubject<UInt64, Never>()
+    /// Sends a prompt reply to Rust; nil text cancels. Tests replace it.
+    var replyToPrompt: (UInt64, String?) -> Void = { id, text in
+        if let text { wt_answer_prompt(id, text) } else { wt_cancel_prompt(id) }
+    }
+
+    let settings: Settings
+    private var started = false
+
+    private static let support = FileManager.default.urls(
+        for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private static let sshDir = support.appendingPathComponent("ssh")
+    static let keyPath = sshDir.appendingPathComponent("id_ed25519").path
+    static let knownHostsPath = sshDir.appendingPathComponent("known_hosts").path
+    static let configDir = support.appendingPathComponent("wezterm")
+
+    init(settings: Settings) {
+        self.settings = settings
+    }
+
+    /// Starts the Rust runtime and makes the SSH key. Once per process.
+    func start() {
+        guard !started else { return }
+        started = true
+        let fm = FileManager.default
+        for dir in [Self.sshDir, Self.configDir] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        // Retained for good: the runtime lives as long as the process.
+        let ctx = Unmanaged.passRetained(self).toOpaque()
+        if wt_start(Self.configDir.path, coreEventCallback, ctx) != 0 {
+            state = .failed("Cannot start the WezTerm core")
+            return
+        }
+        publicKey = take(wt_generate_key(Self.keyPath))
+        // The key file is unreadable while the phone is locked.
+        try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: Self.keyPath)
+    }
+
+    func connect() {
+        guard started, !settings.host.isEmpty, state != .connecting else { return }
+        state = .connecting
+        // -1 means a connect is already running; its event will still come.
+        wt_connect(
+            settings.host, UInt16(clamping: settings.port), settings.user, Self.keyPath,
+            Self.knownHostsPath, settings.remoteWeztermPath)
+    }
+
+    /// Pings the Mac; if it does not answer, the core reconnects in the background.
+    func checkConnection() async {
+        let rc = await Task.detached { wt_check_connection() }.value
+        if rc != 0 { state = .connecting }
+    }
+
+    /// Call when the app becomes active.
+    func resume() async {
+        switch state {
+        case .connected: await checkConnection()
+        case .connecting: break
+        case .idle, .failed: connect()
+        }
+    }
+
+    func handle(_ event: CoreEvent) {
+        switch event {
+        case .connected:
+            state = .connected
+            refreshPanes()
+        case .disconnected(let reason):
+            state = .failed(reason)
+        case .error(let message):
+            state = .failed(message)
+        case let .prompt(id, text, echo):
+            prompt = Prompt(id: id, text: text, echo: echo)
+        case .panesChanged:
+            refreshPanes()
+        case .paneOutput(let pane):
+            paneOutput.send(pane)
+        }
+    }
+
+    func answer(_ text: String) {
+        guard let p = prompt else { return }
+        prompt = nil
+        replyToPrompt(p.id, text)
+    }
+
+    func cancelPrompt() {
+        guard let p = prompt else { return }
+        prompt = nil
+        replyToPrompt(p.id, nil)
+    }
+
+    /// For the prompt sheet: any dismissal (swipe included) cancels a pending
+    /// prompt, so the Rust prompt thread never waits forever.
+    var promptBinding: Binding<Prompt?> {
+        Binding(get: { self.prompt }, set: { if $0 == nil { self.cancelPrompt() } })
+    }
+
+    private func refreshPanes() {
+        guard let json = take(wt_list_panes()),
+            let list = try? JSONDecoder().decode([PaneInfo].self, from: Data(json.utf8))
+        else { return }
+        panes = list
+    }
+
+    /// top < 0 is the live viewport. May return fewer rows than asked; nil for an unknown pane.
+    func snapshot(pane: UInt64, top: Int64, rows: UInt32) -> Snapshot? {
+        guard let json = take(wt_pane_snapshot(pane, top, rows)) else { return nil }
+        return try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    }
+
+    func resize(pane: UInt64, cols: UInt32, rows: UInt32, pxW: UInt32, pxH: UInt32) {
+        wt_pane_resize(pane, cols, rows, pxW, pxH)
+    }
+
+    /// key is a WT_KEY_* code, mods are WT_MOD_* bits.
+    func key(pane: UInt64, key: UInt32, codepoint: UInt32 = 0, mods: UInt32 = 0) {
+        wt_pane_key(pane, key, codepoint, mods)
+    }
+
+    func text(pane: UInt64, _ text: String) {
+        wt_pane_text(pane, text)
+    }
+
+    func paste(pane: UInt64, _ text: String) {
+        wt_pane_paste(pane, text)
+    }
+
+    /// lines > 0 scrolls up.
+    func wheel(pane: UInt64, lines: Int32, col: UInt32, row: UInt32) {
+        wt_pane_wheel(pane, lines, col, row)
+    }
+}

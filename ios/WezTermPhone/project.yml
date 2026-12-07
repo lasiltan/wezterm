@@ -1,0 +1,63 @@
+name: WezTermPhone
+options:
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  WezTermPhone:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      # Referenced in place, not copied.
+      - path: ../../assets/fonts/JetBrainsMono-Regular.ttf
+        buildPhase: resources
+      - path: ../../assets/fonts/JetBrainsMono-Bold.ttf
+        buildPhase: resources
+      - path: ../../assets/fonts/JetBrainsMono-Italic.ttf
+        buildPhase: resources
+      - path: ../../assets/fonts/JetBrainsMono-BoldItalic.ttf
+        buildPhase: resources
+      - path: ../../assets/fonts/SymbolsNerdFontMono-Regular.ttf
+        buildPhase: resources
+    dependencies:
+      # Built by ../build-xcframework.sh (run by hand, not as a build phase).
+      - framework: ../build/WeztermCore.xcframework
+        embed: false
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: WezTerm
+        UILaunchScreen: {}
+        UIAppFonts:
+          - JetBrainsMono-Regular.ttf
+          - JetBrainsMono-Bold.ttf
+          - JetBrainsMono-Italic.ttf
+          - JetBrainsMono-BoldItalic.ttf
+          - SymbolsNerdFontMono-Regular.ttf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.wezterm.phone
+        # libssh in the Rust core needs zlib; nothing else was asked for by the linker.
+        OTHER_LDFLAGS: "-lz"
+  WezTermPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: WezTermPhone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.wezterm.phone.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  WezTermPhone:
+    build:
+      targets:
+        WezTermPhone: all
+    test:
+      targets:
+        - WezTermPhoneTests

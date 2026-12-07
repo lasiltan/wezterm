@@ -2,6 +2,8 @@
 # Builds ios/build/WeztermCore.xcframework (device + simulator static libs).
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
+# Without it, C deps (OpenSSL, zstd) build for the SDK version and fail on older iOS.
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
 
 IOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$IOS_DIR")"
