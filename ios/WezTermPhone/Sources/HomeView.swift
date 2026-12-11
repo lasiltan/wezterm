@@ -7,10 +7,10 @@ struct HomeView: View {
     @State private var connectAfterSettings = false
 
     var body: some View {
-        // openPane is the navigation state, so Core can see and change it.
+        // openTab is the navigation state, so Core can see and change it.
         NavigationStack(path: Binding(
-            get: { core.openPane.map { [$0] } ?? [] },
-            set: { core.openPane = $0.last }
+            get: { core.openTab.map { [$0] } ?? [] },
+            set: { core.open(tab: $0.last) }
         )) {
             List {
                 if case .failed(let message) = core.state {
@@ -21,9 +21,10 @@ struct HomeView: View {
                 }
                 ForEach(groupByWorkspace(core.panes), id: \.workspace) { group in
                     Section(group.workspace) {
-                        ForEach(group.panes) { pane in
-                            NavigationLink(value: pane.id) { PaneRow(pane: pane) }
+                        ForEach(group.tabs) { pane in
+                            NavigationLink(value: pane.tab) { PaneRow(pane: pane) }
                         }
+                        Button("New tab", systemImage: "plus") { core.newTab(workspace: group.workspace) }
                     }
                 }
             }
@@ -40,8 +41,8 @@ struct HomeView: View {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
             }
-            .navigationDestination(for: UInt64.self) { id in
-                PaneView(pane: id)
+            .navigationDestination(for: UInt64.self) { tab in
+                PaneView(tab: tab)
             }
         }
         // Connect only once the Settings sheet is gone: a prompt sheet cannot

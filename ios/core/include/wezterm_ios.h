@@ -51,6 +51,8 @@ enum {
 // {"kind":"prompt","id":u64,"text":str,"echo":bool}
 // {"kind":"panes_changed"}
 // {"kind":"pane_output","pane":u64}
+// {"kind":"pane_spawned","pane":u64,"tab":u64}
+//   (the new pane after wt_split_pane or wt_spawn_tab)
 typedef void (*wt_event_cb)(const char *json, void *ctx);
 
 // Writes <config_dir>/wezterm.lua and starts the runtime. Once per process.
@@ -74,9 +76,18 @@ int32_t wt_check_connection(void);
 int32_t wt_answer_prompt(uint64_t prompt_id, const char *text);
 int32_t wt_cancel_prompt(uint64_t prompt_id);
 
-// JSON [{"pane":u64,"workspace":str,"tab":usize,"title":str,"cwd":str|null}]
-// cwd is the URL path, still percent-encoded.
+// JSON [{"pane":u64,"workspace":str,"tab":u64,"title":str,"cwd":str|null}]
+// tab is the remote tab id. cwd is the URL path, still percent-encoded.
 char *wt_list_panes(void);
+
+// Splits the pane in two, the new pane on the right. On success a
+// "pane_spawned" event follows; a failure gives no event.
+int32_t wt_split_pane(uint64_t pane);
+
+// Opens a new tab in the workspace's first window, in the cwd of that
+// window's active pane. On success a "pane_spawned" event follows; a failure
+// gives no event.
+int32_t wt_spawn_tab(const char *workspace);
 
 // Snapshot JSON; top < 0 means the live viewport. Unknown pane: NULL.
 char *wt_pane_snapshot(uint64_t pane, int64_t top, uint32_t rows);

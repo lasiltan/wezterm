@@ -1,26 +1,53 @@
 import SwiftUI
 
+/// One tab: shows one of its panes, with a selector at the bottom.
 struct PaneView: View {
     @EnvironmentObject private var core: Core
-    let pane: UInt64
+    let tab: UInt64
 
     var body: some View {
-        let info = core.panes.first { $0.id == pane }
-        // While reconnecting, the pane list may be stale or the pane detached.
-        let gone = shouldLeavePane(state: core.state, panes: core.panes, id: pane)
-        TerminalRepresentable(core: core, pane: pane)
-            .navigationBarBackButtonHidden()
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("‹ \(info?.workspace ?? "") · \(info?.title ?? "")") { core.openPane = nil }
-                        .lineLimit(1)
+        let tabPanes = core.panes.filter { $0.tab == tab }
+        let info = tabPanes.first { $0.id == core.openPane }
+        Group {
+            if let pane = core.openPane {
+                // A new view per pane: TerminalView is bound to one pane.
+                TerminalRepresentable(core: core, pane: pane).id(pane)
+            }
+        }
+        .navigationBarBackButtonHidden()
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("‹ \(info?.workspace ?? "") · \(info?.title ?? "")") { core.open(tab: nil) }
+                    .lineLimit(1)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            PaneSelector(panes: tabPanes, selected: $core.openPane, add: core.splitPane)
+        }
+        .overlay { ConnectionOverlay(state: core.state) }
+    }
+}
+
+/// Switches between the panes of the tab, or adds one.
+private struct PaneSelector: View {
+    let panes: [PaneInfo]
+    @Binding var selected: UInt64?
+    let add: () -> Void
+
+    var body: some View {
+        HStack {
+            Picker("Pane", selection: $selected) {
+                ForEach(Array(panes.enumerated()), id: \.element.id) { i, pane in
+                    Text("\(i + 1)").accessibilityLabel("Pane \(i + 1)").tag(Optional(pane.id))
                 }
             }
-            .overlay { ConnectionOverlay(state: core.state) }
-            .onChange(of: gone) { _, gone in
-                if gone { core.openPane = nil }
-            }
+            .pickerStyle(.segmented)
+            Button("New pane", systemImage: "plus", action: add)
+                .labelStyle(.iconOnly)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 4)
     }
 }
 

@@ -90,11 +90,8 @@ final class TerminalView: UIView, UIKeyInput {
         // Keep the last frame while disconnected; the state sink marks dirty on reconnect.
         guard dirty, grid.rows > 0, core.state == .connected else { return }
         dirty = false
-        guard let s = core.snapshot(pane: pane, top: top, rows: UInt32(grid.rows)) else {
-            // Pop only if the refreshed pane list no longer has the remote pane.
-            if shouldLeavePane(state: core.state, panes: core.panes, id: pane) { core.openPane = nil }
-            return
-        }
+        // A gone pane is handled by Core when the pane list is refreshed.
+        guard let s = core.snapshot(pane: pane, top: top, rows: UInt32(grid.rows)) else { return }
         snap = s
         setNeedsDisplay()
     }

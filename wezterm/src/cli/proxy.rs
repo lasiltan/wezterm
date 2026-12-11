@@ -36,7 +36,10 @@ impl ProxyCommand {
         });
         let serial = 1;
         pdu.encode(&mut stream, serial)?;
-        Pdu::decode(&mut stream)?;
+        // The server can push notifications (serial 0) before the reply. Skip
+        // them: a reply left in the stream would go to the real client, whose
+        // first request also has serial 1.
+        while Pdu::decode(&mut stream)?.serial != serial {}
 
         // Spawn a thread to pull data from the socket and write
         // it to stdout

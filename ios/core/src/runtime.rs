@@ -4,10 +4,12 @@
 //! and blocks the calling thread (usually the iOS main thread) for the result.
 //! Events are emitted on the executor thread (or the prompt thread).
 use anyhow::{anyhow, bail, Context};
+use config::keyassignment::SpawnTabDomain;
 use config::{SshDomain, SshMultiplexing};
 use mux::connui::{set_connection_ui_factory, ConnectionUI, ConnectionUIHandler};
-use mux::domain::{Domain, DomainId, DomainState};
+use mux::domain::{Domain, DomainId, DomainState, SplitSource};
 use mux::pane::{CachePolicy, Pane, PaneId};
+use mux::tab::{SplitDirection, SplitRequest, TabId};
 use mux::{Mux, MuxNotification};
 use parking_lot::Mutex;
 use promise::spawn::{spawn, spawn_into_main_thread, SimpleExecutor};
@@ -21,6 +23,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use wezterm_client::domain::{ClientDomain, ClientDomainConfig};
 use wezterm_client::pane::ClientPane;
+use wezterm_term::TerminalSize;
 
 pub type Emitter = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -208,6 +211,10 @@ fn remote_id(pane: &Arc<dyn Pane>) -> Option<PaneId> {
         .map(|p| p.remote_pane_id())
 }
 
+fn remote_tab_id(pane: &Arc<dyn Pane>) -> Option<TabId> {
+    pane.downcast_ref::<ClientPane>().map(|p| p.remote_tab_id)
+}
+
 /// Adds the domain and attaches in the background; the result is an event.
 /// Fails if a connect is already in progress.
 pub fn connect_domain(config: ClientDomainConfig) -> anyhow::Result<()> {
@@ -335,6 +342,84 @@ where
     })?
 }
 
+/// Tells Swift which pane to show after a split or a new tab.
+fn emit_pane_spawned(pane: &Arc<dyn Pane>) {
+    if let (Some(pane), Some(tab)) = (remote_id(pane), remote_tab_id(pane)) {
+        emit(json!({"kind": "pane_spawned", "pane": pane, "tab": tab}));
+    }
+}
+
+/// Splits the pane; the new pane goes to the right. The result is a
+/// `pane_spawned` event.
+pub fn split_pane(remote: PaneId) -> anyhow::Result<()> {
+    on_executor(move || {
+        let local = local_pane(remote)
+            .ok_or_else(|| anyhow!("no pane {}", remote))?
+            .pane_id();
+        spawn(async move {
+            let request = SplitRequest {
+                direction: SplitDirection::Horizontal,
+                ..Default::default()
+            };
+            let source = SplitSource::Spawn {
+                command: None,
+                command_dir: None,
+            };
+            let result = Mux::get()
+                .split_pane(local, request, source, SpawnTabDomain::CurrentPaneDomain)
+                .await;
+            // shortcut: a failed split is silent on the phone; add an event if users miss it.
+            if let Ok((pane, _)) = result {
+                emit_pane_spawned(&pane);
+            }
+        })
+        .detach();
+        Ok(())
+    })?
+}
+
+/// Opens a tab in the workspace's first window (the list order), in the cwd
+/// of that window's active pane. The result is a `pane_spawned` event.
+pub fn spawn_tab(workspace: String) -> anyhow::Result<()> {
+    on_executor(move || {
+        let mux = Mux::get();
+        let mut window_ids = mux.iter_windows();
+        window_ids.sort();
+        let window_id = window_ids
+            .into_iter()
+            .find(|id| {
+                mux.get_window(*id)
+                    .map_or(false, |w| w.get_workspace() == workspace)
+            })
+            .ok_or_else(|| anyhow!("no window in workspace {}", workspace))?;
+        let current = mux
+            .get_active_tab_for_window(window_id)
+            .and_then(|tab| tab.get_active_pane())
+            .map(|pane| pane.pane_id());
+        spawn(async move {
+            // The size is unused: an existing window gives the tab its size.
+            let result = Mux::get()
+                .spawn_tab_or_window(
+                    Some(window_id),
+                    SpawnTabDomain::CurrentPaneDomain,
+                    None,
+                    None,
+                    TerminalSize::default(),
+                    current,
+                    workspace,
+                    None,
+                )
+                .await;
+            // shortcut: a failed spawn is silent on the phone, as for splits.
+            if let Ok((_, pane, _)) = result {
+                emit_pane_spawned(&pane);
+            }
+        })
+        .detach();
+        Ok(())
+    })?
+}
+
 /// JSON list of panes, in window id order so that the list is stable.
 pub fn list_panes() -> anyhow::Result<String> {
     on_executor(|| {
@@ -347,13 +432,15 @@ pub fn list_panes() -> anyhow::Result<String> {
                 Some(w) => w,
                 None => continue,
             };
-            for (tab_index, tab) in window.iter_tabs().enumerate() {
+            for tab in window.iter_tabs() {
                 for pos in tab.iter_panes() {
-                    if let Some(remote) = remote_id(&pos.pane) {
+                    if let (Some(remote), Some(tab)) =
+                        (remote_id(&pos.pane), remote_tab_id(&pos.pane))
+                    {
                         out.push(json!({
                             "pane": remote,
                             "workspace": window.get_workspace(),
-                            "tab": tab_index,
+                            "tab": tab,
                             "title": pos.pane.get_title(),
                             // shortcut: URL path stays percent-encoded; decode if Swift shows %20.
                             "cwd": pos.pane

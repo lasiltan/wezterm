@@ -338,17 +338,26 @@ fn mux_notify_client_domain(local_domain_id: DomainId, notif: MuxNotification) -
             })
             .detach();
         }
-        MuxNotification::TabTitleChanged { tab_id, title } => {
+        MuxNotification::TabTitleChanged { tab_id, title: _ } => {
             if let Some(remote_tab_id) = client_domain.local_to_remote_tab_id(tab_id) {
                 if let Some(inner) = client_domain.inner() {
-                    promise::spawn::spawn(async move {
-                        inner
-                            .client
-                            .set_tab_title(codec::TabTitleChanged {
-                                tab_id: remote_tab_id,
-                                title,
-                            })
-                            .await
+                    promise::spawn::spawn_into_main_thread(async move {
+                        // De-bounce, as for WindowTitleChanged below: echoing the
+                        // title from the notification lets two quick changes swap
+                        // between client and server forever.
+                        smol::Timer::after(std::time::Duration::from_secs(1)).await;
+                        if let Some(mux) = Mux::try_get() {
+                            if let Some(tab) = mux.get_tab(tab_id) {
+                                inner
+                                    .client
+                                    .set_tab_title(codec::TabTitleChanged {
+                                        tab_id: remote_tab_id,
+                                        title: tab.get_title(),
+                                    })
+                                    .await?;
+                            }
+                        }
+                        anyhow::Result::<()>::Ok(())
                     })
                     .detach();
                 }

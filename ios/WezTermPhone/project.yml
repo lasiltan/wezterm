@@ -9,6 +9,9 @@ targets:
   WezTermPhone:
     type: application
     platform: iOS
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     sources:
       - Sources
       # Referenced in place, not copied.

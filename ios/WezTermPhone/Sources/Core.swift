@@ -6,24 +6,28 @@ import WeztermCore
 struct PaneInfo: Decodable, Identifiable, Sendable {
     let pane: UInt64
     let workspace: String
-    let tab: Int
+    /// Remote tab id.
+    let tab: UInt64
     let title: String
     /// URL path, still percent-encoded.
     let cwd: String?
     var id: UInt64 { pane }
 }
 
-/// True when the open pane is really gone: only a live link has a trustworthy pane list.
-func shouldLeavePane(state: ConnectionState, panes: [PaneInfo], id: UInt64) -> Bool {
-    state == .connected && !panes.contains { $0.id == id }
+/// The pane to show in a tab: the selected one while it is still in the tab,
+/// else the tab's first pane. Nil when the tab has no panes.
+func paneToShow(tab: UInt64, selected: UInt64?, panes: [PaneInfo]) -> UInt64? {
+    let inTab = panes.filter { $0.tab == tab }
+    return inTab.contains { $0.id == selected } ? selected : inTab.first?.id
 }
 
-/// Workspaces in the order the server lists them, each with its panes.
-func groupByWorkspace(_ panes: [PaneInfo]) -> [(workspace: String, panes: [PaneInfo])] {
-    var groups: [(workspace: String, panes: [PaneInfo])] = []
+/// Workspaces in the order the server lists them, each with its tabs.
+/// A tab is represented by its first pane.
+func groupByWorkspace(_ panes: [PaneInfo]) -> [(workspace: String, tabs: [PaneInfo])] {
+    var groups: [(workspace: String, tabs: [PaneInfo])] = []
     for pane in panes {
         if let i = groups.firstIndex(where: { $0.workspace == pane.workspace }) {
-            groups[i].panes.append(pane)
+            if !groups[i].tabs.contains(where: { $0.tab == pane.tab }) { groups[i].tabs.append(pane) }
         } else {
             groups.append((pane.workspace, [pane]))
         }
@@ -76,9 +80,11 @@ enum CoreEvent: Decodable, Equatable, Sendable {
     case prompt(id: UInt64, text: String, echo: Bool)
     case panesChanged
     case paneOutput(UInt64)
+    /// A pane from a split or a new tab; the app shows it.
+    case paneSpawned(pane: UInt64, tab: UInt64)
 
     private enum Key: String, CodingKey {
-        case kind, reason, message, id, text, echo, pane
+        case kind, reason, message, id, text, echo, pane, tab
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +100,10 @@ enum CoreEvent: Decodable, Equatable, Sendable {
                 echo: try c.decode(Bool.self, forKey: .echo))
         case "panes_changed": self = .panesChanged
         case "pane_output": self = .paneOutput(try c.decode(UInt64.self, forKey: .pane))
+        case "pane_spawned":
+            self = .paneSpawned(
+                pane: try c.decode(UInt64.self, forKey: .pane),
+                tab: try c.decode(UInt64.self, forKey: .tab))
         case let kind:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind, in: c, debugDescription: "unknown event \(kind)")
@@ -135,6 +145,8 @@ final class Core: ObservableObject {
     @Published private(set) var state = ConnectionState.idle
     @Published private(set) var panes: [PaneInfo] = []
     @Published var prompt: Prompt?
+    /// The open tab is the navigation state; openPane is the pane shown in it.
+    @Published private(set) var openTab: UInt64?
     @Published var openPane: UInt64?
     @Published private(set) var publicKey: String?
     let paneOutput = PassthroughSubject<UInt64, Never>()
@@ -239,7 +251,26 @@ final class Core: ObservableObject {
             refreshPanes()
         case .paneOutput(let pane):
             paneOutput.send(pane)
+        case let .paneSpawned(pane, tab):
+            openTab = tab
+            openPane = pane
         }
+    }
+
+    /// Opens the tab on its first pane; nil goes back to the list.
+    func open(tab: UInt64?) {
+        openTab = tab
+        openPane = tab.flatMap { paneToShow(tab: $0, selected: nil, panes: panes) }
+    }
+
+    /// Splits the shown pane; the new pane is shown when the core reports it.
+    func splitPane() {
+        if let openPane { wt_split_pane(openPane) }
+    }
+
+    /// Opens a tab in the workspace; the app goes to it when the core reports it.
+    func newTab(workspace: String) {
+        wt_spawn_tab(workspace)
     }
 
     func answer(_ text: String) {
@@ -265,6 +296,10 @@ final class Core: ObservableObject {
             let list = try? JSONDecoder().decode([PaneInfo].self, from: Data(json.utf8))
         else { return }
         panes = list
+        // Only a live link has a trustworthy pane list; keep the selection while it is down.
+        guard state == .connected, let openTab else { return }
+        openPane = paneToShow(tab: openTab, selected: openPane, panes: list)
+        if openPane == nil { self.openTab = nil }
     }
 
     /// top < 0 is the live viewport. May return fewer rows than asked; nil for an unknown pane.

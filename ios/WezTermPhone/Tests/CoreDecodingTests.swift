@@ -16,11 +16,11 @@ final class CoreDecodingTests: XCTestCase {
     func testDecodesPaneList() throws {
         let panes = try decode([PaneInfo].self, """
             [{"pane":3,"workspace":"default","tab":0,"title":"zsh","cwd":"/Users/me/dev%20x"},
-             {"pane":5,"workspace":"default","tab":1,"title":"nvim","cwd":null}]
+             {"pane":5,"workspace":"default","tab":12,"title":"nvim","cwd":null}]
             """)
         XCTAssertEqual(panes.map(\.id), [3, 5])
         XCTAssertEqual(panes[0].cwd, "/Users/me/dev%20x")
-        XCTAssertEqual(panes[1].tab, 1)
+        XCTAssertEqual(panes[1].tab, 12)
         XCTAssertNil(panes[1].cwd)
     }
 
@@ -39,14 +39,40 @@ final class CoreDecodingTests: XCTestCase {
         XCTAssertEqual(snap.bg, 0x1e1e2eff)
     }
 
-    func testHomeGroupsPanesByWorkspaceInServerOrder() {
-        let panes = [("b", 1), ("a", 2), ("b", 3)].map {
-            PaneInfo(pane: UInt64($0.1), workspace: $0.0, tab: 0, title: "t", cwd: nil)
-        }
-        let groups = groupByWorkspace(panes)
+    func testDecodesPaneSpawnedEvent() throws {
+        XCTAssertEqual(
+            try decode(CoreEvent.self, #"{"kind":"pane_spawned","pane":9,"tab":4}"#),
+            .paneSpawned(pane: 9, tab: 4))
+    }
+
+    @MainActor
+    func testPaneSpawnedOpensItsTabAndPane() {
+        let core = Core(settings: Settings())
+        core.handle(.paneSpawned(pane: 9, tab: 4))
+        XCTAssertEqual(core.openTab, 4)
+        XCTAssertEqual(core.openPane, 9)
+    }
+
+    /// (workspace, tab, pane)
+    private func panes(_ list: [(String, UInt64, UInt64)]) -> [PaneInfo] {
+        list.map { PaneInfo(pane: $0.2, workspace: $0.0, tab: $0.1, title: "t", cwd: nil) }
+    }
+
+    func testHomeListsTabsByWorkspaceInServerOrder() {
+        let groups = groupByWorkspace(panes([("b", 10, 1), ("a", 20, 2), ("b", 10, 4), ("b", 30, 3)]))
         XCTAssertEqual(groups.map(\.workspace), ["b", "a"])
-        XCTAssertEqual(groups[0].panes.map(\.id), [1, 3])
-        XCTAssertEqual(groups[1].panes.map(\.id), [2])
+        // A tab is listed once, as its first pane.
+        XCTAssertEqual(groups[0].tabs.map(\.id), [1, 3])
+        XCTAssertEqual(groups[1].tabs.map(\.id), [2])
+    }
+
+    func testPaneToShowKeepsSelectionInTabElseFirstPane() {
+        let list = panes([("w", 10, 1), ("w", 10, 2), ("w", 20, 3)])
+        XCTAssertEqual(paneToShow(tab: 10, selected: nil, panes: list), 1)
+        XCTAssertEqual(paneToShow(tab: 10, selected: 2, panes: list), 2)
+        XCTAssertEqual(paneToShow(tab: 10, selected: 3, panes: list), 1)  // other tab
+        XCTAssertEqual(paneToShow(tab: 10, selected: 9, panes: list), 1)  // closed pane
+        XCTAssertNil(paneToShow(tab: 99, selected: 1, panes: list))
     }
 
     @MainActor
@@ -86,10 +112,6 @@ final class CoreDecodingTests: XCTestCase {
         core.handle(.panesChanged)
         XCTAssertNotEqual(core.state, .connected)
         XCTAssertEqual(core.openPane, 7)
-        // An empty list while not connected must not pop; while connected it must.
-        XCTAssertFalse(shouldLeavePane(state: .connecting, panes: [], id: 7))
-        XCTAssertFalse(shouldLeavePane(state: .failed("x"), panes: [], id: 7))
-        XCTAssertTrue(shouldLeavePane(state: .connected, panes: [], id: 7))
     }
 
     @MainActor

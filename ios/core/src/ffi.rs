@@ -111,6 +111,16 @@ pub extern "C" fn wt_list_panes() -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn wt_split_pane(pane: u64) -> i32 {
+    status(|| runtime::split_pane(pane as _))
+}
+
+#[no_mangle]
+pub extern "C" fn wt_spawn_tab(workspace: *const c_char) -> i32 {
+    status(|| runtime::spawn_tab(str_arg(workspace)?.to_string()))
+}
+
+#[no_mangle]
 pub extern "C" fn wt_pane_snapshot(pane: u64, top: i64, rows: u32) -> *mut c_char {
     string(|| {
         let top = if top < 0 { None } else { Some(top) };
